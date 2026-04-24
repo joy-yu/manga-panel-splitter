@@ -64,29 +64,29 @@ def main():
         out = output_dir / prefix
         print(f"=== {prefix} ===")
         split_script = Path(__file__).parent / "split_panels.py"
-        try:
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    str(split_script),
-                    str(pdf),
-                    "-o",
-                    str(out),
-                    "--prefix",
-                    prefix,
-                    "--dpi",
-                    str(args.dpi),
-                    "--format",
-                    args.format,
-                    "--scale",
-                    str(args.scale),
-                    "--min-ratio",
-                    str(args.min_ratio),
-                    *(["--ltr"] if args.ltr else []),
-                ],
-            )
-            if result.returncode != 0:
-                failed.append(prefix)
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(split_script),
+                str(pdf),
+                "-o",
+                str(out),
+                "--prefix",
+                prefix,
+                "--dpi",
+                str(args.dpi),
+                "--format",
+                args.format,
+                "--scale",
+                str(args.scale),
+                "--min-ratio",
+                str(args.min_ratio),
+                *(["--ltr"] if args.ltr else []),
+            ],
+        )
+        if result.returncode != 0:
+            failed.append(prefix)
 
     print(f"\n{'=' * 40}")
     print(f"Done: {len(pdfs) - len(failed)}/{len(pdfs)} succeeded")

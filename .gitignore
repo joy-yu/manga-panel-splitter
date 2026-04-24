@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+output/
+tmp/
+*.pdf
+
+# pytest
+.pytest_cache/
+
+# macOS
+.DS_Store

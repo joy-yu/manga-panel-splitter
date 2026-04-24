@@ -43,7 +43,7 @@ def test_min_ratio_filters_small_panels():
     assert len(boxes) == 1
 
 
-def test_returns_list_on_blank_page():
+def test_returns_empty_list_on_blank_page():
     img = np.full((600, 400, 3), 255, dtype=np.uint8)
     boxes = panel_detect(img, min_ratio=0.03, page_h=600, page_w=400)
-    assert isinstance(boxes, list)
+    assert boxes == []

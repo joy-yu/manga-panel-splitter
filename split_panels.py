@@ -25,7 +25,7 @@ from PIL import Image
 def panel_detect(
     img_bgr: np.ndarray, min_ratio: float, page_h: int, page_w: int
 ) -> list[tuple[int, int, int, int]]:
-    """Detect manga panels; return list of (x, y, w, h) in reading order (RTL)."""
+    """Detect manga panels; return list of (x, y, w, h), unsorted."""
     gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
 
     # Invert so panel contents become white on black background
@@ -52,53 +52,20 @@ def panel_detect(
             continue
         boxes.append((x, y, w, h))
 
-    if not boxes:
-        return []
-
-    return _sort_rtl(boxes, page_h)
+    return boxes
 
 
-def _sort_rtl(
-    boxes: list[tuple[int, int, int, int]], page_h: int
+def _sort_panels(
+    boxes: list[tuple[int, int, int, int]], page_h: int, *, rtl: bool
 ) -> list[tuple[int, int, int, int]]:
-    """Japanese reading order: rows top-to-bottom, panels within each row right-to-left."""
-    row_tol = (
-        page_h * 0.05
-    )  # Y-coordinate tolerance for grouping panels into the same row
-
-    # Sort by Y then cluster into rows
-    sorted_by_y = sorted(boxes, key=lambda b: b[1])
-    rows: list[list[tuple[int, int, int, int]]] = []
-    for box in sorted_by_y:
-        placed = False
-        for row in rows:
-            row_y = sum(b[1] for b in row) / len(row)
-            if abs(box[1] - row_y) <= row_tol:
-                row.append(box)
-                placed = True
-                break
-        if not placed:
-            rows.append([box])
-
-    result = []
-    for row in rows:
-        row.sort(key=lambda b: b[0], reverse=True)  # right-to-left within each row
-        result.extend(row)
-    return result
-
-
-def _sort_ltr(
-    boxes: list[tuple[int, int, int, int]], page_h: int
-) -> list[tuple[int, int, int, int]]:
-    """Left-to-right reading order."""
     row_tol = page_h * 0.05
     sorted_by_y = sorted(boxes, key=lambda b: b[1])
     rows: list[list[tuple[int, int, int, int]]] = []
     for box in sorted_by_y:
         placed = False
         for row in rows:
-            row_y = sum(b[1] for b in row) / len(row)
-            if abs(box[1] - row_y) <= row_tol:
+            # Anchor to the first panel's Y to avoid drifting mean mis-grouping
+            if abs(box[1] - row[0][1]) <= row_tol:
                 row.append(box)
                 placed = True
                 break
@@ -107,9 +74,10 @@ def _sort_ltr(
 
     result = []
     for row in rows:
-        row.sort(key=lambda b: b[0])
+        row.sort(key=lambda b: b[0], reverse=rtl)
         result.extend(row)
     return result
+
 
 
 def process_pdf(
@@ -123,41 +91,61 @@ def process_pdf(
     scale: float = 0.5,
 ) -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
-    doc = fitz.open(str(pdf_path))
+    try:
+        doc = fitz.open(str(pdf_path))
+    except (fitz.FileNotFoundError, fitz.EmptyFileError, RuntimeError) as exc:
+        raise OSError(f"cannot open PDF '{pdf_path}': {exc}") from exc
+
     total = 0
 
     for page_num in range(len(doc)):
-        page = doc[page_num]
-        mat = fitz.Matrix(dpi / 72, dpi / 72)
-        pix = page.get_pixmap(matrix=mat, alpha=False)
+        try:
+            page = doc[page_num]
+            mat = fitz.Matrix(dpi / 72, dpi / 72)
+            pix = page.get_pixmap(matrix=mat, alpha=False)
+            img_pil = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+            img_bgr = cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
+        except (ValueError, cv2.error, RuntimeError) as exc:
+            print(f"  [page {page_num + 1}] skipped: failed to render — {exc}", file=sys.stderr)
+            continue
 
-        img_pil = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-        img_bgr = cv2.cvtColor(np.array(img_pil), cv2.COLOR_RGB2BGR)
         page_h, page_w = img_bgr.shape[:2]
 
         boxes = panel_detect(img_bgr, min_ratio, page_h, page_w)
+        detected = len(boxes)
 
-        # Fall back to full page when no panels are detected (e.g. cover pages)
-        if not boxes:
+        if boxes:
+            boxes = _sort_panels(boxes, page_h, rtl=not ltr)
+        else:
+            # Fall back to full page when no panels are detected (e.g. cover pages)
             boxes = [(0, 0, page_w, page_h)]
 
-        if ltr:
-            boxes = _sort_ltr(boxes, page_h)
+        label = f"{detected} panel(s) detected"
+        if detected == 0:
+            label += " (full-page fallback)"
+        print(f"[page {page_num + 1}/{len(doc)}] {label}")
 
         for i, (x, y, w, h) in enumerate(boxes, start=1):
-            panel_img = img_pil.crop((x, y, x + w, y + h))
+            # Clamp to image bounds so PIL.crop never fills with black
+            x1 = max(0, x)
+            y1 = max(0, y)
+            x2 = min(page_w, x + w)
+            y2 = min(page_h, y + h)
+            panel_img = img_pil.crop((x1, y1, x2, y2))
             if scale != 1.0:
                 panel_img = panel_img.resize(
-                    (round(panel_img.width * scale), round(panel_img.height * scale)),
+                    (max(1, round(panel_img.width * scale)), max(1, round(panel_img.height * scale))),
                     Image.LANCZOS,
                 )
             filename = f"{prefix}-p{page_num + 1:03d}-{i:02d}.{fmt}"
             out_path = output_dir / filename
-            panel_img.save(str(out_path), quality=90 if fmt == "jpg" else None)
+            try:
+                panel_img.save(str(out_path), quality=90 if fmt == "jpg" else None)
+            except Exception as exc:
+                print(f"  error saving {filename}: {exc}", file=sys.stderr)
+                continue
             print(f"  saved: {filename}  ({w}×{h}px)")
             total += 1
-
-        print(f"[page {page_num + 1}/{len(doc)}] {len(boxes)} panel(s) detected")
 
     doc.close()
     return total
@@ -213,6 +201,10 @@ def main() -> None:
         print(f"error: file not found: {args.input}", file=sys.stderr)
         sys.exit(1)
 
+    if not (0 < args.scale <= 4.0):
+        print("error: --scale must be between 0 (exclusive) and 4.0", file=sys.stderr)
+        sys.exit(1)
+
     prefix = args.prefix or args.input.stem
     print(f"input:  {args.input}")
     print(
@@ -222,16 +214,20 @@ def main() -> None:
     print(f"scale:  {args.scale}")
     print()
 
-    total = process_pdf(
-        pdf_path=args.input,
-        output_dir=args.output,
-        dpi=args.dpi,
-        min_ratio=args.min_ratio,
-        prefix=prefix,
-        fmt=args.format,
-        ltr=args.ltr,
-        scale=args.scale,
-    )
+    try:
+        total = process_pdf(
+            pdf_path=args.input,
+            output_dir=args.output,
+            dpi=args.dpi,
+            min_ratio=args.min_ratio,
+            prefix=prefix,
+            fmt=args.format,
+            ltr=args.ltr,
+            scale=args.scale,
+        )
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        sys.exit(1)
     print(f"\ndone! {total} panels saved → {args.output}/")
 
 

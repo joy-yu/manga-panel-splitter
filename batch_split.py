@@ -35,6 +35,17 @@ def main():
         default=0.5,
         help="output image scale factor (default: 0.5)",
     )
+    parser.add_argument(
+        "--min-ratio",
+        type=float,
+        default=0.03,
+        help="minimum panel area as fraction of page (default: 0.03)",
+    )
+    parser.add_argument(
+        "--ltr",
+        action="store_true",
+        help="use left-to-right reading order (default: RTL)",
+    )
     args = parser.parse_args()
 
     input_dir = Path(args.input)
@@ -52,25 +63,30 @@ def main():
         prefix = pdf.stem
         out = output_dir / prefix
         print(f"=== {prefix} ===")
-        result = subprocess.run(
-            [
-                sys.executable,
-                "split_panels.py",
-                str(pdf),
-                "-o",
-                str(out),
-                "--prefix",
-                prefix,
-                "--dpi",
-                str(args.dpi),
-                "--format",
-                args.format,
-                "--scale",
-                str(args.scale),
-            ]
-        )
-        if result.returncode != 0:
-            failed.append(prefix)
+        split_script = Path(__file__).parent / "split_panels.py"
+        try:
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(split_script),
+                    str(pdf),
+                    "-o",
+                    str(out),
+                    "--prefix",
+                    prefix,
+                    "--dpi",
+                    str(args.dpi),
+                    "--format",
+                    args.format,
+                    "--scale",
+                    str(args.scale),
+                    "--min-ratio",
+                    str(args.min_ratio),
+                    *(["--ltr"] if args.ltr else []),
+                ],
+            )
+            if result.returncode != 0:
+                failed.append(prefix)
 
     print(f"\n{'=' * 40}")
     print(f"Done: {len(pdfs) - len(failed)}/{len(pdfs)} succeeded")
